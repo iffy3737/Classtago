@@ -313,6 +313,7 @@ export default function MasterResultBookEditor({ user, language }: MasterResultB
   // Progress/Status States
   const [uploading, setUploading] = useState<boolean>(false);
   const [uploadSuccess, setUploadSuccess] = useState<boolean>(false);
+  const [showAddTemplateMenu, setShowAddTemplateMenu] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
   const [showFormulaHelper, setShowFormulaHelper] = useState<boolean>(false);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
@@ -1724,6 +1725,15 @@ export default function MasterResultBookEditor({ user, language }: MasterResultB
             </select>
           </div>
 
+          <div className="relative">
+            <button type="button" onClick={() => setShowAddTemplateMenu(v => !v)} className="px-3 py-2 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-bold">+ Add New Template</button>
+            {showAddTemplateMenu && <div className="absolute right-0 top-full mt-2 z-30 min-w-56 p-3 bg-white border border-slate-200 rounded-xl shadow-lg">
+              <label className="block px-3 py-2 rounded-lg bg-emerald-50 text-emerald-800 text-xs font-bold cursor-pointer border border-emerald-200">
+                <Upload className="w-3.5 h-3.5 inline mr-1"/> Upload Excel (.xlsx, .xls)
+                <input type="file" accept=".xlsx,.xls" className="hidden" onChange={(event) => { handleReplaceStructure(event); setShowAddTemplateMenu(false); }}/>
+              </label>
+            </div>}
+          </div>
           {/* Quick Download Excel */}
           <button
             onClick={handleDownloadExcel}
@@ -2378,42 +2388,8 @@ export default function MasterResultBookEditor({ user, language }: MasterResultB
                 <span className="text-slate-500">Page Margins:</span>
                 <span className="font-mono font-bold text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded">{sheet['!pageSetup']?.margins || "Narrow"}</span>
               </div>
-              <div className="flex justify-between items-center">
-                <span className="text-slate-500">Print Bounds Area:</span>
-                <span className="font-mono font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded uppercase">{sheet['!pageSetup']?.printArea || "A:N"}</span>
-              </div>
             </div>
           </div>
-
-          {/* Excel File Import Box (Replace Master Format) */}
-          <div className="p-5 rounded-xl border-2 border-dashed border-slate-300 hover:border-indigo-500 transition-all bg-white flex flex-col items-center text-center space-y-3 cursor-pointer relative overflow-hidden group">
-            <input
-              type="file"
-              accept=".xls,.xlsx"
-              onChange={handleReplaceStructure}
-              className="absolute inset-0 opacity-0 cursor-pointer z-10"
-            />
-            
-            {uploading ? (
-              <div className="space-y-2 py-4 select-none">
-                <RefreshCw className="w-8 h-8 text-indigo-500 animate-spin mx-auto" />
-                <p className="text-xs font-bold text-slate-600 font-sans">Uploading and parsing SheetJS...</p>
-              </div>
-            ) : (
-              <div className="space-y-2 py-2 select-none">
-                <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center mx-auto group-hover:bg-indigo-50 group-hover:text-indigo-600 transition-all">
-                  <Upload className="w-5 h-5" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-xs font-black text-slate-700 font-sans">Import Excel Workbook</p>
-                  <p className="text-[10px] text-slate-400 max-w-[160px] leading-relaxed mx-auto font-sans">
-                    Upload official ledger file containing the "book" sheet to replace template.
-                  </p>
-                </div>
-              </div>
-            )}
-          </div>
-
           {uploadSuccess && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-sans flex items-start gap-2 animate-bounce shadow-sm">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />

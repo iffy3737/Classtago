@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import * as mammoth from 'mammoth';
 import {
   BookOpenCheck,
   CheckCircle2,
@@ -327,7 +329,7 @@ const languageDirectionClass = (option: LanguageOption) => resolvedDirection(opt
 
 const fieldClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-800 outline-none transition focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/10';
 
-const TemplateBadge = ({ children, tone = 'slate' }: { children: React.ReactNode; tone?: 'slate' | 'emerald' | 'amber' | 'cyan' }) => {
+const TemplateBadge = ({ children, tone = 'slate' }: { children: React.ReactNode; tone?: 'slate' | 'emerald' | 'amber' | 'cyan'; key?: React.Key }) => {
   const styles = {
     slate: 'border-slate-200 bg-slate-50 text-slate-600',
     emerald: 'border-emerald-200 bg-emerald-50 text-emerald-700',
@@ -518,6 +520,65 @@ const MasterProgressCardTemplateEditor: React.FC<MasterProgressCardTemplateEdito
   const [status, setStatus] = useState<'saved' | 'local' | 'unsaved'>('local');
   const [cloudSchoolId, setCloudSchoolId] = useState('');
   const [message, setMessage] = useState('');
+  const [importDraft, setImportDraft] = useState<any>(null);
+  const [importLoading, setImportLoading] = useState(false);
+  const [showAddTemplateMenu, setShowAddTemplateMenu] = useState(false);
+
+  const handleProgressCardImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    const extension = file.name.split('.').pop()?.toLowerCase();
+    if (!['xls', 'xlsx', 'docx'].includes(extension || '')) {
+      setMessage('Please select an Excel or Word (.docx) file.');
+      return;
+    }
+
+    setImportLoading(true);
+    setImportDraft(null);
+
+    try {
+      const buffer = await file.arrayBuffer();
+
+      if (extension === 'docx') {
+        const result = await mammoth.extractRawText({ arrayBuffer: buffer });
+        setImportDraft({
+          fileName: file.name,
+          type: 'Word document',
+          content: result.value || '',
+          warnings: result.messages?.map((m: any) => m.message) || []
+        });
+      } else {
+        const workbook = XLSX.read(buffer, {
+          type: 'array',
+          cellFormula: true,
+          cellStyles: true,
+          cellDates: true
+        });
+        const sheets = workbook.SheetNames.map(name => ({
+          name,
+          rows: XLSX.utils.sheet_to_json(workbook.Sheets[name], {
+            header: 1,
+            defval: '',
+            raw: false
+          }).slice(0, 30)
+        }));
+        setImportDraft({
+          fileName: file.name,
+          type: 'Excel workbook',
+          sheets
+        });
+      }
+
+      setMessage('Import preview ready. Existing approved template is unchanged.');
+    } catch (error: any) {
+      setMessage(`Import failed: ${error?.message || error}`);
+    } finally {
+      setImportLoading(false);
+    }
+  };
+
 
   const isUrdu = language === 'ur';
   const primaryLanguage = resolveCardLanguage(config.languages.primaryCode, config.languages.customPrimaryName, config.languages.customPrimaryDirection);
@@ -599,6 +660,79 @@ const MasterProgressCardTemplateEditor: React.FC<MasterProgressCardTemplateEdito
     setStatus('unsaved');
   };
 
+
+  const applyImportedProgressCardDraft = () => {
+    if (!importDraft) return;
+
+    const rows: any[][] = importDraft.sheets
+      ? importDraft.sheets.flatMap((sheet: any) => sheet.rows || [])
+      : [];
+
+    const lines = importDraft.content
+      ? importDraft.content.split(/\r?\n/).map((x: string) => x.trim()).filter(Boolean)
+      : [];
+
+    const cells = [
+      ...rows.flat().map((x: any) => String(x ?? '').trim()),
+      ...lines,
+    ].filter(Boolean);
+
+    const schoolName = cells.find((x: string) =>
+      /school|vidyalaya|विद्यालय|विद्यालय|शाळा/i.test(x) && x.length < 150
+    );
+
+    const subjects = new Set<string>();
+    const ignored = /^(sr\.?\s*no|serial|roll|gr\.?\s*no|name|student|subject|marks|max|total|grade|result|remark|attendance|class|standard|date|signature)$/i;
+
+    for (const row of rows) {
+      if (!Array.isArray(row)) continue;
+      for (let i = 0; i < row.length; i++) {
+        const value = String(row[i] ?? '').trim();
+        if (!value || value.length > 55 || ignored.test(value)) continue;
+
+        const next = String(row[i + 1] ?? '').trim();
+        const previous = String(row[i - 1] ?? '').trim();
+        const looksLikeSubject =
+          (next && /^\d+(\.\d+)?$/.test(next)) ||
+          (previous && /^\d+(\.\d+)?$/.test(previous));
+
+        if (looksLikeSubject && !/^\d+(\.\d+)?$/.test(value)) {
+          subjects.add(value);
+        }
+      }
+    }
+
+    setConfig((prev: TemplateConfig) => ({
+      ...prev,
+      design: {
+        ...prev.design,
+        templateName: importDraft.fileName
+          ? importDraft.fileName.replace(/\.[^.]+$/, '').slice(0, 80)
+          : prev.design.templateName,
+      },
+      front: {
+        ...prev.front,
+        ...(schoolName ? { schoolName } : {}),
+      },
+      type1: {
+        ...prev.type1,
+        ...(subjects.size ? { subjects: Array.from(subjects) } : {}),
+      },
+      type2: {
+        ...prev.type2,
+        ...(subjects.size ? { subjects: Array.from(subjects) } : {}),
+      },
+    }));
+
+    setStatus('unsaved');
+    setEditing(true);
+    setCardEditing(true);
+    setImportDraft(null);
+    setMessage(
+      `Imported structure added as an editable draft. ${subjects.size} subject names detected. Review all fields, then use Save Master Template to approve and save.`
+    );
+  };
+
   const saveTemplate = async () => {
     setSaving(true); setMessage('');
     try {
@@ -657,9 +791,60 @@ const MasterProgressCardTemplateEditor: React.FC<MasterProgressCardTemplateEdito
       <div className="edx-dark-contrast-surface rounded-3xl border border-cyan-400/20 bg-[radial-gradient(circle_at_10%_0%,rgba(34,211,238,.18),transparent_32%),linear-gradient(135deg,#020617,#0f172a_58%,#083344)] p-6 text-white shadow-xl">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
           <div><div className="flex flex-wrap items-center gap-2"><TemplateBadge tone="cyan">Clerk Master</TemplateBadge><TemplateBadge tone="emerald">Classes 1–8</TemplateBadge><TemplateBadge tone="slate">A4 Landscape</TemplateBadge><TemplateBadge tone="cyan">{languageDisplayName(primaryLanguage)}</TemplateBadge>{config.languages.secondaryEnabled&&<TemplateBadge tone="slate">+ {languageDisplayName(secondaryLanguage)}</TemplateBadge>}</div><h2 className="mt-3 flex items-center gap-2 text-2xl font-black"><LayoutTemplate className="h-6 w-6 text-cyan-300"/>Master Progress Card Templates</h2><p className="mt-2 max-w-3xl text-xs leading-6 text-slate-300">One common Front Page with two official back structures. This is the master definition that the Class Teacher Progress Card workflow will consume later; marks are not entered here.</p></div>
-          <div className="flex flex-wrap items-center gap-2"><div className={`rounded-xl border px-3 py-2 text-[10px] font-black uppercase ${status==='saved'?'border-emerald-400/30 bg-emerald-400/10 text-emerald-200':status==='unsaved'?'border-amber-400/30 bg-amber-400/10 text-amber-200':'border-slate-400/30 bg-slate-900 text-slate-300'}`}>{status==='saved'?'Cloud Saved':status==='unsaved'?'Unsaved Changes':'Local / Preview Cache'}</div><button type="button" onClick={()=>{setEditing(v=>!v);setCardEditing(false);}} className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-slate-800 px-4 py-2.5 text-xs font-black"><Pencil className="h-4 w-4"/>{editing?'Close Master':'Edit Master'}</button><button type="button" onClick={()=>{setCardEditing(v=>!v);setEditing(false);setPreviewMode('live');}} className="inline-flex items-center gap-2 rounded-xl border border-amber-300/30 bg-amber-300/10 px-4 py-2.5 text-xs font-black text-amber-100"><Pencil className="h-4 w-4"/>{cardEditing?'Close Card Editor':'Edit Card'}</button><button type="button" onClick={()=>setDesignModalOpen(true)} className="inline-flex items-center gap-2 rounded-xl border border-fuchsia-300/30 bg-fuchsia-300/10 px-4 py-2.5 text-xs font-black text-fuchsia-100"><Sparkles className="h-4 w-4"/>Design</button><button type="button" onClick={()=>setGalleryOpen(true)} className="inline-flex items-center gap-2 rounded-xl border border-emerald-300/30 bg-emerald-300/10 px-4 py-2.5 text-xs font-black text-emerald-100"><Sparkles className="h-4 w-4"/>Browse {DESIGNS.length} Designs</button><button type="button" onClick={()=>void saveTemplate()} disabled={saving} className="inline-flex items-center gap-2 rounded-xl bg-cyan-500 px-4 py-2.5 text-xs font-black text-slate-950 disabled:opacity-50">{saving?<Loader2 className="h-4 w-4 animate-spin"/>:<Save className="h-4 w-4"/>}Save Master Template</button></div>
+          <div className="flex flex-wrap items-center gap-2"><div className={`rounded-xl border px-3 py-2 text-[10px] font-black uppercase ${status==='saved'?'border-emerald-400/30 bg-emerald-400/10 text-emerald-200':status==='unsaved'?'border-amber-400/30 bg-amber-400/10 text-amber-200':'border-slate-400/30 bg-slate-900 text-slate-300'}`}>{status==='saved'?'Cloud Saved':status==='unsaved'?'Unsaved Changes':'Local / Preview Cache'}</div><div className="relative"><button type="button" onClick={()=>setShowAddTemplateMenu(v=>!v)} className="rounded-xl border border-emerald-300/30 bg-emerald-300/10 px-4 py-2.5 text-xs font-black text-emerald-100">+ Add New Template</button>{showAddTemplateMenu&&<div className="absolute right-0 top-full z-30 mt-2 min-w-56 rounded-xl border border-slate-200 bg-white p-3 shadow-lg"><label className="block cursor-pointer rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{importLoading?'Reading document...':'Upload Excel / Word (.xlsx, .xls, .docx)'}<input type="file" accept=".xls,.xlsx,.docx" disabled={importLoading} className="hidden" onChange={(event)=>{void handleProgressCardImport(event);setShowAddTemplateMenu(false);}}/></label></div>}</div><button type="button" onClick={()=>{setEditing(v=>!v);setCardEditing(false);}} className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-slate-800 px-4 py-2.5 text-xs font-black"><Pencil className="h-4 w-4"/>{editing?'Close Master':'Edit Master'}</button><button type="button" onClick={()=>{setCardEditing(v=>!v);setEditing(false);setPreviewMode('live');}} className="inline-flex items-center gap-2 rounded-xl border border-amber-300/30 bg-amber-300/10 px-4 py-2.5 text-xs font-black text-amber-100"><Pencil className="h-4 w-4"/>{cardEditing?'Close Card Editor':'Edit Card'}</button><button type="button" onClick={()=>setDesignModalOpen(true)} className="inline-flex items-center gap-2 rounded-xl border border-fuchsia-300/30 bg-fuchsia-300/10 px-4 py-2.5 text-xs font-black text-fuchsia-100"><Sparkles className="h-4 w-4"/>Design</button><button type="button" onClick={()=>setGalleryOpen(true)} className="inline-flex items-center gap-2 rounded-xl border border-emerald-300/30 bg-emerald-300/10 px-4 py-2.5 text-xs font-black text-emerald-100"><Sparkles className="h-4 w-4"/>Browse {DESIGNS.length} Designs</button><button type="button" onClick={()=>void saveTemplate()} disabled={saving} className="inline-flex items-center gap-2 rounded-xl bg-cyan-500 px-4 py-2.5 text-xs font-black text-slate-950 disabled:opacity-50">{saving?<Loader2 className="h-4 w-4 animate-spin"/>:<Save className="h-4 w-4"/>}Save Master Template</button></div>
         </div>
       </div>
+
+
+      {importDraft && (
+          <div className="rounded-xl border border-cyan-200 bg-white p-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-black text-slate-900">{importDraft.fileName}</div>
+                <div className="text-[10px] text-slate-500">{importDraft.type} · Preview only</div>
+              </div>
+              <button type="button" onClick={() => setImportDraft(null)} className="rounded-lg bg-rose-50 px-3 py-2 text-[10px] font-black text-rose-700">Close Preview</button>
+            </div>
+
+            {importDraft.sheets && importDraft.sheets.map((sheet: any, si: number) => (
+              <div key={si} className="space-y-2">
+                <div className="text-xs font-bold text-indigo-700">Sheet: {sheet.name}</div>
+                <div className="max-h-64 overflow-auto rounded-lg border border-slate-200">
+                  <table className="min-w-full border-collapse text-[10px]">
+                    <tbody>
+                      {sheet.rows.map((row: any[], ri: number) => (
+                        <tr key={ri}>
+                          {row.slice(0, 16).map((cell: any, ci: number) => (
+                            <td key={ci} className="whitespace-nowrap border border-slate-200 px-2 py-1">{String(cell ?? '')}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+
+            {importDraft.content !== undefined && (
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] leading-5 text-slate-700">{importDraft.content.slice(0, 20000) || 'No readable text found in this document.'}</pre>
+            )}
+
+            {importDraft.warnings?.length > 0 && (
+              <div className="rounded-lg bg-amber-50 p-2 text-[10px] text-amber-800">
+                {importDraft.warnings.slice(0, 5).join(' · ')}
+              </div>
+            )}
+
+            <button
+        type="button"
+        onClick={applyImportedProgressCardDraft}
+        className="w-full rounded-xl bg-cyan-700 px-4 py-3 text-xs font-black text-white hover:bg-cyan-800"
+      >
+        Use Imported Structure as Editable Draft
+      </button>
+      <p className="text-[10px] font-semibold text-amber-700">Review draft only. The approved Master Progress Card has not been modified.</p>
+          </div>
+        )}
 
       <div className="grid gap-3 md:grid-cols-2">
         {classSummary.map(card => <button key={card.id} type="button" onClick={()=>{setSelectedType(card.id);setSide('front');setPreviewMode('live');}} className={`rounded-2xl border p-4 text-left transition ${selectedType===card.id?'border-cyan-500 bg-cyan-50 ring-2 ring-cyan-500/10':'border-slate-200 bg-white hover:border-slate-300'}`}><div className="flex items-start justify-between gap-3"><div><div className="text-sm font-black text-slate-950">{card.title}</div><div className="mt-1 text-xs text-slate-500">{card.classes}</div></div><TemplateBadge tone={card.tone}>Official Format</TemplateBadge></div><div className="mt-3 text-[11px] leading-5 text-slate-600">Front side: <b>Common</b> · Back side: <b>school-approved format reference</b></div></button>)}
