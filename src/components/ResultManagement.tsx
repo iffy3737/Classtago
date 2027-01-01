@@ -6612,7 +6612,7 @@ export default function ResultManagement({
               </p>
             </div>
             
-            {(!focusedMode || activeFeatureId === 'cl-result-mark-list-templates') && (
+            {!focusedMode && (
               /* Elegant Tab Switcher */
               <div className="w-full md:w-auto overflow-x-auto pb-1.5 scrollbar-visible self-stretch md:self-auto shrink-0 no-print">
                 <div className="flex bg-slate-800 p-1.5 rounded-xl border border-slate-700/80 min-w-max gap-1">
