@@ -2602,7 +2602,7 @@ export default function ResultManagement({
   const [clerkTab, setClerkTab] = useState<'ledgers' | 'templates' | 'masterResultBook' | 'progressCardTemplates'>('ledgers');
 
   useEffect(() => {
-    if (!isClerk || !activeFeatureId) return;
+    if (!activeFeatureId) return;
     const featureToTab: Record<string, 'ledgers' | 'templates' | 'masterResultBook' | 'progressCardTemplates'> = {
       'cl-result-mark-list-templates': 'templates',
       'cl-result-print-center': 'ledgers',
@@ -2623,6 +2623,15 @@ export default function ResultManagement({
   }, [activeFeatureId, isClerk]);
 
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
+  const [showAddTemplateMenu, setShowAddTemplateMenu] = useState(false);
+  const [excelImportWorkbook, setExcelImportWorkbook] = useState<any>(null);
+  const [excelImportSheet, setExcelImportSheet] = useState('');
+  const [excelImportRows, setExcelImportRows] = useState<any[]>([]);
+  const [excelImportCols, setExcelImportCols] = useState<any[]>([]);
+  const [excelImportHeaderRow, setExcelImportHeaderRow] = useState(0);
+  const [excelImportFileName, setExcelImportFileName] = useState('');
+  const [excelImportError, setExcelImportError] = useState('');
+
   const [uploadingTemplateId, setUploadingTemplateId] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<boolean>(false);
 
@@ -3719,6 +3728,13 @@ export default function ResultManagement({
     let cancelled = false;
     void loadLegacyClerkMasterTemplates().then((cloud) => {
       if (cancelled || !cloud.ok || !cloud.templates.length) return;
+      const localSaved = (() => {
+        try { return JSON.parse(localStorage.getItem('erp_master_templates') || '[]'); }
+        catch { return []; }
+      })();
+      const localCustom = Array.isArray(localSaved)
+        ? localSaved.filter((item: any) => item?.isCustomTemplate === true)
+        : [];
       const base = migrateTemplatesList(defaultTemplatesList).map((item: any) => JSON.parse(JSON.stringify(item)));
       for (const cloudTemplate of cloud.templates) {
         const cloudKey = canonicalTemplateKeyFromLegacy(cloudTemplate);
@@ -3726,6 +3742,11 @@ export default function ResultManagement({
         const index = base.findIndex((item: any) => canonicalTemplateKeyFromLegacy(item) === cloudKey);
         if (index >= 0) base[index] = JSON.parse(JSON.stringify(cloudTemplate));
         else base.push(JSON.parse(JSON.stringify(cloudTemplate)));
+      }
+      for (const custom of localCustom) {
+        if (!base.some((item: any) => item.id === custom.id)) {
+          base.push(JSON.parse(JSON.stringify(custom)));
+        }
       }
       const migrated = migrateTemplatesList(base);
       setTemplatesList(migrated);
@@ -3983,16 +4004,213 @@ export default function ResultManagement({
     }
   };
 
+  const createNewMarkListTemplate = (mode: 'blank' | 'default' | 'duplicate') => {
+    let source = defaultTemplatesList[0];
+    if (mode === 'duplicate') {
+      const requested = window.prompt('Enter exact name of the template to duplicate:', templatesList[0]?.name || '');
+      if (!requested) return;
+      source = templatesList.find((item: any) =>
+        String(item.name || '').toLowerCase() === requested.trim().toLowerCase()
+      );
+      if (!source) {
+        window.alert('Template not found. Please enter its exact name.');
+        return;
+      }
+    }
+
+    const copy = JSON.parse(JSON.stringify(source));
+    const newTemplateId = `custom_mark_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const blankIdentityHeaders = (defaultTemplatesList[1]?.headers || []).slice(0, 3).map((header: any, index: number) => ({
+      ...JSON.parse(JSON.stringify(header)),
+      id: `${newTemplateId}_identity_${index + 1}`
+    }));
+    const newTemplate = {
+      ...copy,
+      id: newTemplateId,
+      name: mode === 'blank' ? 'Blank Mark List' : mode === 'default' ? 'Default Mark List Copy' : `Copy of ${source.name}`,
+      nameUr: mode === 'blank' ? 'Blank Mark List' : mode === 'default' ? 'Default Mark List Copy' : `Copy of ${source.name}`,
+      description: 'Custom Mark List draft. Not published to Teacher accounts.',
+      isCustomTemplate: true,
+      customDraft: true,
+      ...(mode === 'blank' ? {
+        headers: blankIdentityHeaders,
+        sections: [],
+        pageSetup: { ...(copy.pageSetup || {}), printArea: 'A:C' }
+      } : {})
+    };
+
+    const updatedList = [...templatesList, newTemplate];
+    setTemplatesList(updatedList);
+    localStorage.setItem('erp_master_templates', JSON.stringify(updatedList));
+    setSelectedTemplate(newTemplate);
+    setEditingTemplate(JSON.parse(JSON.stringify(newTemplate)));
+    setUploadSuccess(false);
+    setSelectedCell(null);
+    setSelectedColumnId(mode === 'blank' ? (blankIdentityHeaders[0]?.id || null) : null);
+    setSelectedRowIndex(null);
+    setSelectedSectionIndex(null);
+    setActiveRibbonTab('home');
+    setShowAddTemplateMenu(false);
+  };
+
+
+  const handleExcelTemplateFile = async (file: File | null) => {
+    if (!file) return;
+    setExcelImportError('');
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, {
+        type: 'array',
+        cellDates: false,
+        cellFormula: true
+      });
+      if (!workbook.SheetNames.length) throw new Error('Excel file has no worksheets.');
+
+      const sheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(sheet, {
+        header: 1,
+        defval: '',
+        raw: false
+      }) as any[];
+
+      if (!rows.length) throw new Error('Selected worksheet is empty.');
+
+      const headerRow = rows.reduce((best: number, row: any, index: number) => {
+        const filled = Array.isArray(row)
+          ? row.filter((cell: any) => String(cell ?? '').trim() !== '').length
+          : 0;
+        const bestFilled = Array.isArray(rows[best])
+          ? rows[best].filter((cell: any) => String(cell ?? '').trim() !== '').length
+          : 0;
+        return filled > bestFilled ? index : best;
+      }, 0);
+
+      setExcelImportWorkbook(workbook);
+      setExcelImportSheet(sheetName);
+      setExcelImportRows(rows);
+      setExcelImportCols(sheet['!cols'] || []);
+      setExcelImportHeaderRow(headerRow);
+      setExcelImportFileName(file.name);
+    } catch (error: any) {
+      setExcelImportError(error?.message || 'Could not read this Excel file.');
+      window.alert(error?.message || 'Could not read this Excel file.');
+    }
+  };
+
+  const confirmExcelTemplateImport = () => {
+    if (!excelImportRows.length) return;
+    const sourceRow = excelImportRows[excelImportHeaderRow] || [];
+    const importedCells = sourceRow
+      .map((value: any, index: number) => ({ value: String(value ?? '').trim(), index }))
+      .filter((cell: any) => cell.value !== '');
+
+    if (importedCells.length < 3) {
+      setExcelImportError('Header row must contain at least 3 columns, including student identity columns.');
+      return;
+    }
+    if (importedCells.length > 26) {
+      setExcelImportError('This editor currently supports up to 26 columns per Mark List.');
+      return;
+    }
+
+    const newTemplateId = `custom_mark_excel_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const headers = importedCells.map((cell: any, index: number) => {
+      const text = cell.value;
+      const lower = text.toLowerCase();
+      const maxMatch = text.match(/(?:max(?:imum)?\s*[:.-]?\s*)(\d+(?:\.\d+)?)/i);
+      const identityType =
+        /roll\s*(no|number)?|rollno/i.test(lower) ? 'roll' :
+        /g\.?\s*r\.?\s*(no|number)?|gr\s*no/i.test(lower) ? 'gr' :
+        /student\s*(full\s*)?name|name of student/i.test(lower) ? 'name' : undefined;
+      const excelWidth = Number(excelImportCols[cell.index]?.wch || 0);
+      const width = excelWidth > 0
+        ? `${Math.max(70, Math.min(260, Math.round(excelWidth * 8 + 20)))}px`
+        : identityType === 'name' ? '220px' : '110px';
+
+      return {
+        id: `${newTemplateId}_h${index + 1}`,
+        text,
+        width,
+        align: identityType === 'name' ? 'left' : 'center',
+        font: identityType === 'roll' || identityType === 'gr' ? 'font-mono' : 'font-sans',
+        border: 'border-r border-slate-300',
+        ...(identityType ? { identityType, mergeEachStudentBlock: true } : {}),
+        baseName: text.replace(/\s*\[.*?\]\s*/g, '').trim(),
+        ...(maxMatch ? { maxMarks: Number(maxMatch[1]) } : {})
+      };
+    });
+
+    const titleRows = excelImportRows
+      .slice(0, excelImportHeaderRow)
+      .filter((row: any) => Array.isArray(row) && row.some((cell: any) => String(cell ?? '').trim() !== ''))
+      .slice(-3);
+
+    const sections = titleRows.map((row: any) => ({
+      text: row.map((cell: any) => String(cell ?? '').trim()).filter(Boolean).join(' | '),
+      className: 'font-sans font-bold text-center text-slate-700 text-xs py-2 border-b border-slate-200'
+    }));
+
+    while (sections.length < 3) {
+      sections.push({
+        text: sections.length === 0
+          ? 'IMPORTED EXCEL MARK LIST'
+          : sections.length === 1
+            ? excelImportFileName.replace(/\\.(xlsx|xls)$/i, '')
+            : 'Imported custom draft — verify assessment rules',
+        className: 'font-sans font-bold text-center text-slate-700 text-xs py-2 border-b border-slate-200'
+      });
+    }
+
+    const source = defaultTemplatesList[0];
+    const copy = JSON.parse(JSON.stringify(source));
+    const lastColumn = String.fromCharCode(64 + headers.length);
+    const newTemplate = {
+      ...copy,
+      id: newTemplateId,
+      name: excelImportFileName.replace(/\\.(xlsx|xls)$/i, '') || 'Imported Excel Mark List',
+      nameUr: excelImportFileName.replace(/\\.(xlsx|xls)$/i, '') || 'Imported Excel Mark List',
+      description: 'Imported Excel custom draft. Verify columns, formulas and assessment rules before use.',
+      isCustomTemplate: true,
+      customDraft: true,
+      headers,
+      sections,
+      rows: Math.max(15, excelImportRows.length - excelImportHeaderRow - 1),
+      pageSetup: {
+        ...(copy.pageSetup || {}),
+        printArea: `A:${lastColumn}`
+      }
+    };
+
+    const updatedList = [...templatesList, newTemplate];
+    setTemplatesList(updatedList);
+    localStorage.setItem('erp_master_templates', JSON.stringify(updatedList));
+    setSelectedTemplate(newTemplate);
+    setEditingTemplate(JSON.parse(JSON.stringify(newTemplate)));
+    setUploadSuccess(false);
+    setSelectedCell(null);
+    setSelectedColumnId(headers[0]?.id || null);
+    setSelectedRowIndex(null);
+    setSelectedSectionIndex(null);
+    setActiveRibbonTab('home');
+    setShowAddTemplateMenu(false);
+    setExcelImportWorkbook(null);
+    setExcelImportRows([]);
+    setExcelImportError('');
+  };
+
   const handleSaveMasterTemplateChanges = async () => {
     if (!selectedTemplate || !editingTemplate) return;
 
     // Cloud commit is authoritative. Do not show a local success when the canonical
     // Result Master could not be saved for other devices / Teacher Result.
-    const cloudResult = await publishLegacyClerkMasterTemplate(editingTemplate);
-    if (!cloudResult.ok) {
-      setUploadSuccess(false);
-      window.alert(`Result Master was NOT saved: ${cloudResult.message}`);
-      return;
+    if (editingTemplate.isCustomTemplate !== true) {
+      const cloudResult = await publishLegacyClerkMasterTemplate(editingTemplate);
+      if (!cloudResult.ok) {
+        setUploadSuccess(false);
+        window.alert(`Result Master was NOT saved: ${cloudResult.message}`);
+        return;
+      }
     }
 
     // Create a local backup only after the canonical cloud commit succeeds.
@@ -6394,7 +6612,7 @@ export default function ResultManagement({
               </p>
             </div>
             
-            {!focusedMode && (
+            {(!focusedMode || activeFeatureId === 'cl-result-mark-list-templates') && (
               /* Elegant Tab Switcher */
               <div className="w-full md:w-auto overflow-x-auto pb-1.5 scrollbar-visible self-stretch md:self-auto shrink-0 no-print">
                 <div className="flex bg-slate-800 p-1.5 rounded-xl border border-slate-700/80 min-w-max gap-1">
@@ -7347,7 +7565,7 @@ export default function ResultManagement({
           )}
 
           {/* Tab 2: Template Management List view */}
-          {clerkTab === 'templates' && !selectedTemplate && (
+          {(clerkTab === 'templates' || (focusedMode && activeFeatureId === 'cl-result-mark-list-templates')) && !selectedTemplate && (
             <div className="space-y-6">
                             <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm text-left space-y-4">
                 <div className="space-y-1">
@@ -7361,6 +7579,33 @@ export default function ResultManagement({
                   </p>
                 </div>
 
+                <div className="relative">
+                  <button type="button"
+                    onClick={() => setShowAddTemplateMenu((open) => !open)}
+                    className="px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black shadow-sm">
+                    + Add New Template
+                  </button>
+                  {showAddTemplateMenu && (
+                    <div className="mt-2 p-3 bg-white border border-slate-200 rounded-xl shadow-sm flex flex-wrap gap-2">
+                      <button type="button" onClick={() => createNewMarkListTemplate('blank')} className="px-3 py-2 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">Blank Template</button>
+                      <button type="button" onClick={() => createNewMarkListTemplate('default')} className="px-3 py-2 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">Default Template</button>
+                      <button type="button" onClick={() => createNewMarkListTemplate('duplicate')} className="px-3 py-2 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">Duplicate Existing</button>
+                      <label className="px-3 py-2 rounded-lg bg-emerald-50 text-emerald-800 text-xs font-bold cursor-pointer border border-emerald-200">
+                        <Upload className="w-3.5 h-3.5 inline mr-1" /> Upload Excel (.xlsx, .xls)
+                        <input
+                          type="file"
+                          accept=".xlsx,.xls"
+                          className="hidden"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0] || null;
+                            void handleExcelTemplateFile(file);
+                            event.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   {templatesList.map((tmpl) => (
                     <div 
@@ -9209,6 +9454,79 @@ export default function ResultManagement({
             <p className="text-xs text-slate-400 italic text-center py-4">No active grading messages or alerts for administrative audit.</p>
           </div>
 
+        </div>
+      )}
+
+
+      {excelImportWorkbook && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[70] p-4 print:hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-3xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-slate-800">Excel Import Preview</h3>
+                <p className="text-xs text-slate-500">{excelImportFileName}</p>
+              </div>
+              <button type="button" onClick={() => setExcelImportWorkbook(null)} className="p-2 rounded-lg hover:bg-slate-100">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-xs font-bold text-slate-600">
+                Worksheet
+                <select
+                  value={excelImportSheet}
+                  onChange={(event) => {
+                    const name = event.target.value;
+                    const sheet = excelImportWorkbook.Sheets[name];
+                    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false }) as any[];
+                    const best = rows.reduce((current: number, row: any, index: number) =>
+                      (row || []).filter((cell: any) => String(cell ?? '').trim()).length >
+                      (rows[current] || []).filter((cell: any) => String(cell ?? '').trim()).length ? index : current, 0);
+                    setExcelImportSheet(name);
+                    setExcelImportRows(rows);
+                    setExcelImportCols(sheet['!cols'] || []);
+                    setExcelImportHeaderRow(best);
+                  }}
+                  className="mt-1 w-full border border-slate-200 rounded-lg p-2 bg-white"
+                >
+                  {excelImportWorkbook.SheetNames.map((name: string) => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Header row
+                <select
+                  value={excelImportHeaderRow}
+                  onChange={(event) => setExcelImportHeaderRow(Number(event.target.value))}
+                  className="mt-1 w-full border border-slate-200 rounded-lg p-2 bg-white"
+                >
+                  {excelImportRows.slice(0, 50).map((_: any, index: number) => (
+                    <option key={index} value={index}>Row {index + 1}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {excelImportError && <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3">{excelImportError}</p>}
+            <p className="text-xs text-slate-500">Preview: selected row will become the Mark List column headings. Rows above it are treated as title sections.</p>
+            <div className="overflow-auto border border-slate-200 rounded-xl max-h-64">
+              <table className="min-w-full text-xs">
+                <tbody>
+                  {excelImportRows.slice(0, 12).map((row: any, index: number) => (
+                    <tr key={index} className={index === excelImportHeaderRow ? 'bg-emerald-100 font-black ring-1 ring-inset ring-emerald-500' : 'bg-white'}>
+                      <td className="sticky left-0 bg-slate-50 border-r border-b border-slate-200 px-2 py-2 text-slate-400">{index + 1}</td>
+                      {(Array.isArray(row) ? row : []).slice(0, 10).map((cell: any, cellIndex: number) => (
+                        <td key={cellIndex} className="border-r border-b border-slate-200 px-2 py-2 min-w-24 max-w-48 truncate">{String(cell ?? '')}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setExcelImportWorkbook(null)} className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-bold">Cancel</button>
+              <button type="button" onClick={confirmExcelTemplateImport} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold">Import as Custom Draft</button>
+            </div>
+            <p className="text-[10px] text-slate-400">Excel formulas and advanced cell styling are not imported. Review the generated template before saving.</p>
+          </div>
         </div>
       )}
 
